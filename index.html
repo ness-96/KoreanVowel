@@ -1006,24 +1006,54 @@
         return { x: cx + cos * rx * Math.cos(angle) - sin * ry * Math.sin(angle), y: cy + cos * rx * Math.sin(angle) + sin * ry * Math.cos(angle) };
       });
     }
-    function referenceExpandHull(points, padding = 12) {
-      if (points.length === 0) return [];
-      if (points.length === 1) return referenceEllipsePoints(points[0].x, points[0].y, padding, padding, 0);
-      if (points.length === 2) {
-        const centerX = (points[0].x + points[1].x) / 2;
-        const centerY = (points[0].y + points[1].y) / 2;
-        const dx = points[1].x - points[0].x;
-        const dy = points[1].y - points[0].y;
+    function referenceRoundedConvexHull(points, padding = 6) {
+      if (!points.length) return [];
+      const hull = referenceConvexHull(points);
+      if (hull.length === 1) return referenceEllipsePoints(hull[0].x, hull[0].y, padding, padding, 0, 32);
+      if (hull.length === 2) {
+        const centerX = (hull[0].x + hull[1].x) / 2;
+        const centerY = (hull[0].y + hull[1].y) / 2;
+        const dx = hull[1].x - hull[0].x;
+        const dy = hull[1].y - hull[0].y;
         const length = Math.max(1, Math.hypot(dx, dy));
-        return referenceEllipsePoints(centerX, centerY, length / 2 + padding, padding, Math.atan2(dy, dx), 24);
+        return referenceEllipsePoints(centerX, centerY, length / 2 + padding, padding, Math.atan2(dy, dx), 32);
       }
-      const center = points.reduce((sum, point) => ({ x: sum.x + point.x / points.length, y: sum.y + point.y / points.length }), { x: 0, y: 0 });
-      return points.map(point => {
-        const dx = point.x - center.x;
-        const dy = point.y - center.y;
+      const signedArea = hull.reduce((sum, point, index) => {
+        const next = hull[(index + 1) % hull.length];
+        return sum + point.x * next.y - next.x * point.y;
+      }, 0) / 2;
+      const orientation = signedArea >= 0 ? 1 : -1;
+      const radius = Math.max(1, padding);
+      const normals = hull.map((point, index) => {
+        const next = hull[(index + 1) % hull.length];
+        const dx = next.x - point.x;
+        const dy = next.y - point.y;
         const length = Math.max(1, Math.hypot(dx, dy));
-        return { x: point.x + dx / length * padding, y: point.y + dy / length * padding };
+        return orientation > 0 ? { x: dy / length, y: -dx / length } : { x: -dy / length, y: dx / length };
       });
+      const rounded = [];
+      const addArc = (center, startNormal, endNormal) => {
+        const startAngle = Math.atan2(startNormal.y, startNormal.x);
+        const endAngle = Math.atan2(endNormal.y, endNormal.x);
+        let delta = orientation > 0
+          ? (endAngle - startAngle + Math.PI * 2) % (Math.PI * 2)
+          : -((startAngle - endAngle + Math.PI * 2) % (Math.PI * 2));
+        if (Math.abs(delta) < .0001) delta = 0;
+        const segments = Math.max(4, Math.ceil(Math.abs(delta) * radius / 3));
+        for (let step = 0; step <= segments; step++) {
+          if (rounded.length && step === 0) continue;
+          const angle = startAngle + delta * step / segments;
+          rounded.push({ x: center.x + Math.cos(angle) * radius, y: center.y + Math.sin(angle) * radius });
+        }
+      };
+      hull.forEach((point, index) => {
+        const previousNormal = normals[(index - 1 + hull.length) % hull.length];
+        const currentNormal = normals[index];
+        addArc(point, previousNormal, currentNormal);
+        const next = hull[(index + 1) % hull.length];
+        rounded.push({ x: next.x + currentNormal.x * radius, y: next.y + currentNormal.y * radius });
+      });
+      return rounded;
     }
     function referenceClosestPointOnSegment(px, py, a, b) {
       const dx = b.x - a.x;
@@ -1047,25 +1077,6 @@
       if (!points.length) return '';
       return 'M ' + points.map(point => point.x + ' ' + point.y).join(' L ') + ' Z';
     }
-    function referenceEnclosingEllipse(points, padding = 4) {
-      if (!points.length) return [];
-      const minX = Math.min(...points.map(point => point.x));
-      const maxX = Math.max(...points.map(point => point.x));
-      const minY = Math.min(...points.map(point => point.y));
-      const maxY = Math.max(...points.map(point => point.y));
-      const centerX = (minX + maxX) / 2;
-      const centerY = (minY + maxY) / 2;
-      if (points.length === 1) return referenceEllipsePoints(centerX, centerY, padding, padding, 0, 48);
-      const radiusX = Math.max((maxX - minX) / 2, 1);
-      const radiusY = Math.max((maxY - minY) / 2, 1);
-      const maxRatio = Math.max(1, ...points.map(point => {
-        const normalizedX = (point.x - centerX) / radiusX;
-        const normalizedY = (point.y - centerY) / radiusY;
-        return normalizedX ** 2 + normalizedY ** 2;
-      }));
-      const scale = Math.sqrt(maxRatio);
-      return referenceEllipsePoints(centerX, centerY, radiusX * scale + padding, radiusY * scale + padding, 0, 48);
-    }
     function getReferenceZone(vowel, gender) {
       const rawValues = data
         .filter(item => !isLegacyAverageSpeaker(item) && item.vowel === vowel && item.gender === gender)
@@ -1078,7 +1089,7 @@
       const values = rawValues.length ? rawValues : averageValues;
       if (!values.length) return null;
       const pixelValues = values.map(item => ({ x: xScale(item.f2), y: yScale(item.f1) }));
-      return { gender, vowel, source: rawValues.length ? 'shared' : 'average', valueCount: values.length, hull: referenceEnclosingEllipse(pixelValues, rawValues.length ? 4 : 6) };
+      return { gender, vowel, source: rawValues.length ? 'shared' : 'average', valueCount: values.length, hull: referenceRoundedConvexHull(pixelValues, rawValues.length ? 6 : 8) };
     }
     function syncReferenceZoneControls() {
       const active = Boolean(micStream || micPoint);
