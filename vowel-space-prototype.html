@@ -1115,7 +1115,7 @@
       const micY = micReady ? yScale(Number(micPoint.f1)) : null;
       const markup = zones.map(zone => {
         const className = zone.gender === 'male' ? 'male-zone' : 'female-zone';
-        const label = zone.vowel + ' · ' + (zone.gender === 'male' ? '남성' : '여성');
+        const label = zone.gender === 'male' ? '남성' : '여성';
         const minX = Math.min(...zone.hull.map(point => point.x));
         const minY = Math.min(...zone.hull.map(point => point.y));
         const selected = zone.vowel === selectedMicVowel;
